@@ -155,5 +155,21 @@ else
     log "No terminal log file found yet"
 fi
 
+# Delayed diagnostics: while the bot tries to connect, report what the terminal and the screen look like.
+diag_later() {
+    sleep "$1"
+    log "--- Diagnostics ($1 s after the bot started) ---"
+    log "Terminal processes: $(pgrep -fa terminal64 | cut -c1-100 | tr '\n' ';' || true)"
+    log "Memory (MB): $(free -m | awk 'NR==2 {print "used " $3 " of " $2}' || true)"
+    local f
+    f="$(ls -t "$(dirname "$TERMINAL")"/logs/*.log 2>/dev/null | head -n 1 || true)"
+    if [ -n "$f" ]; then
+        iconv -f UTF-16LE -t UTF-8 "$f" 2>/dev/null | tail -n 15 | cut -c1-200 || true
+    fi
+    screenshot "MT5 screen $1 s after the bot started"
+}
+diag_later 100 &
+diag_later 300 &
+
 notify "Step 5/5: starting the bot and logging in"
 exec wine 'C:\Python\python.exe' -u 'Z:\app\run.py'
