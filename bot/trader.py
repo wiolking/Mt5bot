@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import queue
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -45,6 +47,19 @@ def side_name(direction: int) -> str:
     return "LONG" if direction == 1 else "SHORT"
 
 
+HELP_TEXT = (
+    "🤖 Commands (only you can use them)\n"
+    "/status - connection, account, pairs, pause state\n"
+    "/positions - open trades of this bot\n"
+    "/pause - stop opening or reversing trades (open trades keep their SL/TP and break-even)\n"
+    "/resume - allow new trades again\n"
+    "/close SYMBOL - close this bot's trades on one symbol, e.g. /close XAUUSD\n"
+    "/close all - close every trade of this bot (asks you to confirm)\n"
+    "/help - this list\n"
+    "Pause is forgotten when the bot restarts."
+)
+
+
 class Trader:
     def __init__(self, cfg: Config, broker: MT5Broker, notifier: Notifier,
                  sleep=time.sleep, clock=time.time):
@@ -62,6 +77,7 @@ class Trader:
         self.last_heartbeat = clock()
         self.connection_failures = 0
         self.was_disconnected = False
+        self.paused = False
 
     # ── start-up ────────────────────────────────────────────────────────────────────────
     def startup(self) -> None:
@@ -124,6 +140,7 @@ class Trader:
         n = len(self.positions)
         if n:
             lines.append(f"Open bot positions found: {n}")
+        lines.append("Send /help to see the commands.")
         for w in warnings:
             lines.append("⚠️ " + w)
         return "\n".join(lines)
@@ -137,9 +154,12 @@ class Trader:
 
     def step(self) -> None:
         if not self._ensure_connection():
+            self._handle_commands(False)
             return
         if self.sync_positions() is None:
+            self._handle_commands(False)
             return
+        self._handle_commands(True)
         for ps in self.pairs.values():
             if not ps.enabled:
                 continue
@@ -188,6 +208,118 @@ class Trader:
         text = f"💓 KSTS bot alive | open trades: {len(self.positions)}"
         if acc is not None:
             text += f" | balance {acc.balance:.2f} | equity {acc.equity:.2f} {acc.currency}"
+        self.tg.send(text)
+
+    # ── Telegram commands (already checked by the notifier: owner, private chat only) ──────
+    def _handle_commands(self, connected: bool) -> None:
+        q = getattr(self.tg, "commands", None)
+        if q is None:
+            return
+        while True:
+            try:
+                raw = q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self._run_command(raw, connected)
+            except Exception as e:
+                log.exception("Command '%s' failed", raw.split(" ")[0])
+                self.tg.send(f"⚠️ Command {raw.split(' ')[0]} failed: {e}")
+
+    def _run_command(self, raw: str, connected: bool) -> None:
+        cmd, _, arg = raw.partition(" ")
+        arg = arg.strip()
+        log.info("Telegram command: %s", cmd)
+        if cmd in ("/start", "/help"):
+            self.tg.send(HELP_TEXT)
+        elif cmd == "/pause":
+            self.paused = True
+            self.tg.send("⏸ Paused: no new trades or reversals will be opened. Open trades keep their SL/TP "
+                         "and break-even. Send /resume to continue.")
+        elif cmd == "/resume":
+            self.paused = False
+            self.tg.send("▶️ Resumed: the bot trades again from the next closed bar.")
+        elif not connected:
+            self.tg.send("⚠️ MT5 is not connected right now. Try again in a moment.")
+        elif cmd == "/status":
+            self.tg.send(self._status_text())
+        elif cmd in ("/positions", "/trades"):
+            self.tg.send(self._positions_text())
+        elif cmd == "/close":
+            self._cmd_close(arg)
+        else:
+            self.tg.send("Unknown command. Send /help to see the list.")
+
+    @staticmethod
+    def _fmt_time(ts: Optional[int]) -> str:
+        if ts is None:
+            return "not yet"
+        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M") + " (server time)"
+
+    def _status_text(self) -> str:
+        acc = self.broker.account_info()
+        lines = ["🤖 KSTS bot status", "New trades: " + ("⏸ PAUSED" if self.paused else "▶️ active")]
+        if acc is not None:
+            lines.append(f"Account {acc.login} @ {acc.server} | Balance {acc.balance:.2f} | "
+                         f"Equity {acc.equity:.2f} {acc.currency}")
+        limit = self.cfg.max_open_trades or "unlimited"
+        lines.append(f"Open trades: {len(self.positions)} (max {limit}, {self.cfg.max_trades_per_pair} per pair)")
+        lines.append("Pairs:")
+        for ps in self.pairs.values():
+            s = ps.spec
+            state = f"last bar {self._fmt_time(ps.last_bar_time)}" if ps.enabled else "DISABLED"
+            lines.append(f"• {s.symbol} {s.timeframe} {s.lot:g} lot | {state}")
+        return "\n".join(lines)
+
+    def _positions_text(self) -> str:
+        if not self.positions:
+            return "📊 No open trades."
+        lines = [f"📊 Open trades ({len(self.positions)})"]
+        total = 0.0
+        for p in self.positions.values():
+            ps = self.pairs.get(p.symbol)
+            dg = ps.digits if ps else 5
+            d = self._dir(p)
+            profit = float(getattr(p, "profit", 0.0) or 0.0)
+            total += profit
+            lines.append(f"{'🟢' if d == 1 else '🔴'} {p.symbol} {side_name(d)} {p.volume:g} | entry "
+                         f"{p.price_open:.{dg}f} | SL {p.sl:.{dg}f} | TP {p.tp:.{dg}f} | P/L {profit:+.2f} | #{p.ticket}")
+        lines.append(f"Total P/L: {total:+.2f}")
+        return "\n".join(lines)
+
+    def _cmd_close(self, arg: str) -> None:
+        parts = arg.split()
+        if not parts:
+            self.tg.send("Usage: /close SYMBOL (for example /close XAUUSD) or /close all")
+            return
+        target = parts[0].upper()
+        if target == "ALL":
+            plist = list(self.positions.values())
+            if not plist:
+                self.tg.send("No open trades to close.")
+                return
+            if len(parts) < 2 or parts[1].lower() != "confirm":
+                self.tg.send(f"This will close ALL {len(plist)} trade(s) of this bot. "
+                             f"Send /close all confirm to do it.")
+                return
+        else:
+            plist = [p for p in self.positions.values() if p.symbol.upper() == target]
+            if not plist:
+                self.tg.send(f"No open trade of this bot on {parts[0]}.")
+                return
+        closed, failed = 0, []
+        for p in plist:
+            self.closing_reason[p.ticket] = "Closed by Telegram command"
+            try:
+                self.broker.close_position(p, comment="KSTS manual close")
+                closed += 1
+            except BrokerError as e:
+                self.closing_reason.pop(p.ticket, None)
+                failed.append(f"#{p.ticket} {p.symbol}: {e}")
+        self.sync_positions()
+        text = f"Close command done: {closed} of {len(plist)} trade(s) closed."
+        if failed:
+            text += "\n⚠️ Failed:\n" + "\n".join(failed)
         self.tg.send(text)
 
     # ── positions ───────────────────────────────────────────────────────────────────────
@@ -410,6 +542,9 @@ class Trader:
             self.tg.send(f"ℹ️ {word} FLIP | {sym} {tf} | entry blocked: {', '.join(dec.blocked_reasons)}")
             return True
         if dec.direction == 0:
+            return True
+        if self.paused:
+            self.tg.send(f"⏸ {side_name(dec.direction)} signal on {sym} {tf} ignored: the bot is paused.")
             return True
 
         self._execute_signal(ps, params, st, dec, mine)
