@@ -134,10 +134,22 @@ log "Terminal: $TERMINAL"
 export MT5_TERMINAL_STARTED=1
 export MT5_TERMINAL_PATH="C:\\Program Files\\$(basename "$(dirname "$TERMINAL")")\\terminal64.exe"
 
+# Server used by the terminal start-up file. A fresh MT5 install does not know broker servers such as
+# Headway-Demo by name, so the address (host:port) is used when MT5_SERVER_ADDRESS is set.
+# Set MT5_START_SERVER yourself to override (for example MT5_START_SERVER=Headway-Demo).
+if [ -n "${MT5_START_SERVER:-}" ]; then
+    START_SERVER="$MT5_START_SERVER"
+elif [ -n "${MT5_SERVER_ADDRESS:-}" ]; then
+    START_SERVER="${MT5_SERVER_ADDRESS}:${MT5_SERVER_PORT:-443}"
+else
+    START_SERVER="$MT5_SERVER"
+fi
+log "Terminal start-up server: $START_SERVER"
+
 # Terminal start-up file: log in and allow algorithmic trading.
 umask 077
 printf '[Common]\r\nLogin=%s\r\nPassword=%s\r\nServer=%s\r\nNewsEnable=0\r\n[Experts]\r\nAllowLiveTrading=1\r\nEnabled=1\r\nAccount=0\r\nProfile=0\r\n' \
-    "$MT5_LOGIN" "$MT5_PASSWORD" "$MT5_SERVER" > /tmp/start.ini
+    "$MT5_LOGIN" "$MT5_PASSWORD" "$START_SERVER" > /tmp/start.ini
 
 notify "Step 4/5: starting the MT5 terminal"
 wine "$TERMINAL" /portable '/config:Z:\tmp\start.ini' >/dev/null 2>&1 &
