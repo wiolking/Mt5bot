@@ -5,6 +5,7 @@ Run:  python -m pytest -q    (or: python tests/test_trader.py)
 
 import math
 import os
+import queue
 import random
 import sys
 from types import SimpleNamespace as NS
@@ -21,6 +22,7 @@ from bot.trader import Trader  # noqa: E402
 class FakeNotifier:
     def __init__(self):
         self.msgs = []
+        self.commands = queue.Queue()
 
     def send(self, text, group=False):
         self.msgs.append((text, group))
@@ -433,6 +435,70 @@ def test_indicator_is_deterministic_and_handles_fat_tails():
     short = ind.compute(H[-1500:], L[-1500:], C[-1500:], p)
     agree = sum(1 for x, y in zip(a[-300:], short[-300:]) if x.trend_dir == y.trend_dir)
     assert agree >= 285, agree
+
+
+def _open_one_trade():
+    highs, lows, closes, flip = trending_series()
+    cfg, mt5, tg, broker, trader = build()
+    feed(mt5, "EURUSD", highs[:-1], lows[:-1], closes[:-1])
+    trader.startup()
+    trader.step()
+    feed(mt5, "EURUSD", highs, lows, closes)
+    trader.step()
+    assert len(mt5._positions) == 1
+    return cfg, mt5, tg, broker, trader
+
+
+def _last(tg):
+    return tg.msgs[-1][0]
+
+
+def test_command_status_positions_help():
+    cfg, mt5, tg, broker, trader = _open_one_trade()
+    tg.commands.put("/help"); trader.step()
+    assert "/close SYMBOL" in _last(tg)
+    tg.commands.put("/status"); trader.step()
+    assert "active" in _last(tg) and "EURUSD M15" in _last(tg) and "Open trades: 1" in _last(tg)
+    tg.commands.put("/positions"); trader.step()
+    assert "EURUSD" in _last(tg) and "#" in _last(tg)
+    tg.commands.put("/nonsense"); trader.step()
+    assert "Unknown command" in _last(tg)
+    # command replies are private (never sent to the group)
+    assert not any(g for t, g in tg.msgs if t.startswith(("🤖", "📊", "Unknown")))
+
+
+def test_pause_blocks_new_trades_and_resume_allows():
+    highs, lows, closes, flip = trending_series()
+    cfg, mt5, tg, broker, trader = build()
+    feed(mt5, "EURUSD", highs[:-1], lows[:-1], closes[:-1])
+    trader.startup()
+    trader.step()
+    tg.commands.put("/pause")
+    feed(mt5, "EURUSD", highs, lows, closes)    # the flip bar closes while paused
+    trader.step()
+    assert mt5._positions == [] and trader.paused
+    assert any("ignored: the bot is paused" in t for t, g in tg.msgs)
+    tg.commands.put("/resume"); trader.step()
+    assert not trader.paused
+
+
+def test_close_command_symbol_and_all_with_confirmation():
+    cfg, mt5, tg, broker, trader = _open_one_trade()
+    tg.commands.put("/close"); trader.step()
+    assert "Usage" in _last(tg) and len(mt5._positions) == 1
+    tg.commands.put("/close GBPUSD"); trader.step()
+    assert "No open trade" in _last(tg) and len(mt5._positions) == 1
+    tg.commands.put("/close all"); trader.step()
+    assert "/close all confirm" in _last(tg) and len(mt5._positions) == 1   # nothing closed yet
+    tg.commands.put("/close all confirm"); trader.step()
+    assert mt5._positions == []
+    texts = [t for t, g in tg.msgs]
+    assert any("CLOSED" in t and "Closed by Telegram command" in t for t in texts)
+    assert any("1 of 1 trade(s) closed" in t for t in texts)
+
+    cfg, mt5, tg, broker, trader = _open_one_trade()
+    tg.commands.put("/close eurusd"); trader.step()      # symbol is case-insensitive
+    assert mt5._positions == []
 
 
 if __name__ == "__main__":
