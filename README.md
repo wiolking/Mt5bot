@@ -24,6 +24,15 @@ It places real orders on MetaTrader 5 (Headway), runs under Wine on Railway, and
 - Group: add the bot to the group, send `/start@YourBotName` in the group, run `get_chat_id.py` again and put the negative number (usually `-100...`) in `TELEGRAM_GROUP_ID`. Only **order alerts** go to the group: order opened, break-even move, order closed (SL / BE / TP3 / reversal / manual).
 - Private chat only: start-up, blocked flips, errors, skipped signals, trailing-stop moves, reconnects, heartbeat.
 
+## Telegram commands (owner only)
+Only a message that **you** send in your **private** chat with the bot (the number in `TELEGRAM_CHAT_ID`) is accepted. Groups, other people, edited messages and messages older than 5 minutes are ignored, and messages sent while the bot was down are discarded.
+- `/status` connection, account, pairs, pause state
+- `/positions` open trades of this bot
+- `/pause` / `/resume` stop / allow new trades and reversals (open trades keep SL/TP and break-even; pause is forgotten on restart)
+- `/close SYMBOL` close this bot's trades on one symbol; `/close all` asks for confirmation, then `/close all confirm`
+- `/help` the list
+`TELEGRAM_CHAT_ID` must be your private chat id (a positive number) for commands to work.
+
 ## Pairs, timeframes, lots
 `PAIRS=EURUSD,GBPUSD:H1,XAUUSD:M30:0.02`  ->  `SYMBOL[:TIMEFRAME[:LOT]]`.
 Missing timeframe uses `TIMEFRAME`, missing lot uses `LOT_SIZE`. Use the exact Headway symbol names (suffixes included).
