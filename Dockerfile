@@ -2,6 +2,9 @@ FROM debian:trixie-slim
 
 # winehq-devel is used on purpose: Wine 11.0 (stable) makes MetaTrader 5 stop with
 # "A debugger has been found running in your system".
+# The version is pinned because Wine 12.0-rc1 gave "IPC timeout (-10005)" between Python and the
+# terminal, while 11.23 worked. Change it with a Railway build variable WINE_VERSION if needed.
+ARG WINE_VERSION=11.23
 
 ENV DEBIAN_FRONTEND=noninteractive \
     WINEPREFIX=/opt/wine \
@@ -16,7 +19,15 @@ RUN dpkg --add-architecture i386 \
  && curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key \
  && curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/trixie/winehq-trixie.sources -o /etc/apt/sources.list.d/winehq.sources \
  && apt-get update \
- && apt-get install -y --install-recommends winehq-devel \
+ && V="$(apt-cache madison winehq-devel | awk -F'|' -v p="$WINE_VERSION" '{gsub(/ /,"",$2); if (index($2,p)==1) {print $2; exit}}')" \
+ && echo "Wine version requested: $WINE_VERSION, package found: ${V:-none}" \
+ && if [ -n "$V" ]; then \
+      apt-get install -y --install-recommends winehq-devel="$V" wine-devel="$V" wine-devel-amd64="$V" wine-devel-i386:i386="$V" \
+      || { echo "WARNING: pinned install failed, using the latest winehq-devel"; apt-get install -y --install-recommends winehq-devel; }; \
+    else \
+      echo "WARNING: Wine $WINE_VERSION is not in the repository, using the latest winehq-devel"; \
+      apt-get install -y --install-recommends winehq-devel; \
+    fi \
  && wine --version \
  && rm -rf /var/lib/apt/lists/*
 
