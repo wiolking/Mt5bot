@@ -291,7 +291,7 @@ def load_config() -> Config:
         mt5_server=_str("MT5_SERVER", "Headway-Demo"),
         mt5_server_address=_str("MT5_SERVER_ADDRESS", "mt5.demo.trade-hw.online"),
         mt5_server_port=_int("MT5_SERVER_PORT", 443, 1, 65535),
-        mt5_path=_raw("MT5_PATH"),
+        mt5_path=_raw("MT5_PATH") or _raw("MT5_TERMINAL_PATH"),
         terminal_start_wait=_int("TERMINAL_START_WAIT_SECONDS", 20, 0, 300),
         init_timeout_ms=_int("MT5_INIT_TIMEOUT_SECONDS", 120, 10, 600) * 1000,
         tg_token=token,
