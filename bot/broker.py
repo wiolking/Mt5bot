@@ -66,6 +66,9 @@ class MT5Broker:
         NOT written to disk; it is passed to initialize() below. Best effort: if this fails,
         initialize() starts the terminal by itself.
         """
+        if os.environ.get("MT5_TERMINAL_STARTED") == "1":
+            log.info("Terminal was started by start.sh, attaching to it")
+            return
         try:
             if self._terminal_proc is not None and self._terminal_proc.poll() is None:
                 return
