@@ -145,5 +145,15 @@ sleep 40
 rm -f /tmp/start.ini
 screenshot "MT5 terminal started"
 
+# Diagnostics: is the terminal still alive, and what does its own log say?
+log "Terminal processes: $(pgrep -fa terminal64 | cut -c1-120 | tr '\n' ';' || true)"
+TLOG="$(ls -t "$(dirname "$TERMINAL")"/logs/*.log 2>/dev/null | head -n 1 || true)"
+if [ -n "$TLOG" ]; then
+    log "--- Terminal log (last 20 lines): $TLOG ---"
+    iconv -f UTF-16LE -t UTF-8 "$TLOG" 2>/dev/null | tail -n 20 | cut -c1-200 || true
+else
+    log "No terminal log file found yet"
+fi
+
 notify "Step 5/5: starting the bot and logging in"
 exec wine 'C:\Python\python.exe' -u 'Z:\app\run.py'
