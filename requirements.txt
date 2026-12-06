@@ -1,0 +1,5 @@
+# Installed into the Windows Python that runs under Wine (see Dockerfile)
+MetaTrader5
+numpy==1.26.4
+requests>=2.31
+tzdata
