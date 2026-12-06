@@ -37,6 +37,7 @@ def main() -> int:
              ", ".join(f"{p.symbol}/{p.timeframe}/{p.lot:g}" for p in cfg.pairs))
 
     notifier = Notifier(cfg.tg_token, cfg.tg_chat_id, cfg.tg_group_id)
+    notifier.start_polling()   # Telegram commands: owner's private chat only
     broker = MT5Broker(cfg)
     trader = Trader(cfg, broker, notifier)
     try:
