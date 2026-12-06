@@ -87,31 +87,72 @@ class MT5Broker:
         except Exception as e:
             log.warning("Could not pre-start the terminal (%s); initialize() will start it", e)
 
+    def _dump_terminal_log(self, path: str) -> None:
+        """Print the end of the terminal's own journal: it says why the login or the IPC failed."""
+        try:
+            logs_dir = os.path.join(os.path.dirname(path), "logs")
+            files = sorted(glob.glob(os.path.join(logs_dir, "*.log")), key=os.path.getmtime)
+            if not files:
+                log.warning("No terminal log file found in %s", logs_dir)
+                return
+            with open(files[-1], "rb") as f:
+                raw = f.read()
+            text = raw.decode("utf-16", errors="replace") if b"\x00" in raw[:200] else raw.decode("utf-8", errors="replace")
+            for line in text.splitlines()[-25:]:
+                log.warning("terminal log: %s", line.strip()[:220])
+        except Exception as e:
+            log.warning("Could not read the terminal log: %s", e)
+
+    def _logged_in(self) -> bool:
+        acc = self.mt5.account_info()
+        if acc is not None and acc.login == self.cfg.mt5_login:
+            log.info("Connected: account %s, server %s, balance %.2f %s",
+                     acc.login, acc.server, acc.balance, acc.currency)
+            return True
+        return False
+
     def connect(self) -> None:
         mt5 = self.mt5
+        cfg = self.cfg
         path = self.find_terminal()
         self._launch_terminal(path)
 
-        servers = [self.cfg.mt5_server]
-        if self.cfg.mt5_server_address:
-            servers.append(f"{self.cfg.mt5_server_address}:{self.cfg.mt5_server_port}")
+        servers = [cfg.mt5_server]
+        if cfg.mt5_server_address:
+            servers.append(f"{cfg.mt5_server_address}:{cfg.mt5_server_port}")
+        wait = min(cfg.init_timeout_ms, 60000)
+        last: Any = None
 
-        last = None
-        for server in servers:
-            log.info("Connecting to MT5 server '%s' (login %s)", server, self.cfg.mt5_login)
-            ok = mt5.initialize(path=path, login=self.cfg.mt5_login, password=self.cfg.mt5_password,
-                                server=server, timeout=self.cfg.init_timeout_ms, portable=True)
-            if ok:
-                acc = mt5.account_info()
-                if acc is not None and acc.login == self.cfg.mt5_login:
-                    log.info("Connected: account %s, server %s, balance %.2f %s",
-                             acc.login, acc.server, acc.balance, acc.currency)
+        # 1) Attach to the terminal that start.sh already started (it logged in by itself).
+        log.info("MT5: attaching to the running terminal (%s)", path)
+        if mt5.initialize(path=path, timeout=wait):
+            if self._logged_in():
+                return
+            for server in servers:
+                if mt5.login(cfg.mt5_login, password=cfg.mt5_password, server=server, timeout=wait) and self._logged_in():
                     return
-                last = f"connected but account_info mismatch ({acc})"
-            else:
+            last = mt5.last_error()
+            log.warning("Attached to the terminal but the login failed: %s", last)
+        else:
+            last = mt5.last_error()
+            log.warning("Attach failed: %s", last)
+        mt5.shutdown()
+
+        # 2) / 3) initialize() with the credentials, portable first, then normal mode.
+        for portable in (True, False):
+            for server in servers:
+                log.info("MT5: initialize (portable=%s) server '%s' login %s", portable, server, cfg.mt5_login)
+                ok = mt5.initialize(path=path, login=cfg.mt5_login, password=cfg.mt5_password,
+                                    server=server, timeout=wait, portable=portable)
+                if ok and self._logged_in():
+                    return
                 last = mt5.last_error()
-            log.warning("MT5 initialize with server '%s' failed: %s", server, last)
-            mt5.shutdown()
+                log.warning("initialize failed: %s", last)
+                mt5.shutdown()
+                ipc_problem = isinstance(last, tuple) and last and last[0] == -10005
+                if ipc_problem:
+                    break  # the terminal itself does not answer: another server name will not help
+        self._dump_terminal_log(path)
         raise BrokerError(f"Could not connect to MT5: {last}")
 
     def shutdown(self) -> None:
